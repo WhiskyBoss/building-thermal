@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>建築熱負荷與空調模擬｜Building Thermal Load</title>
+<style>
+:root{--bg:#0f1720;--card:#1a2634;--ink:#e8f0f6;--mut:#9db4c6;--acc:#ffb454;--acc2:#4fc3f7;--bad:#ff7a7a;--ok:#7ee2a0}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:1080px;margin:auto}h1{font-size:1.5rem;margin:0 0 4px}.sub{color:var(--mut);margin:0}
+main{max-width:1080px;margin:auto;padding:12px 16px 32px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid #2b3d50;border-radius:14px;padding:16px}
+.card h2{font-size:1.05rem;margin:0 0 10px;color:var(--acc)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+label{display:block;font-size:.82rem;color:var(--mut)}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}select{width:100%;padding:7px;border-radius:8px;background:#0f1720;color:var(--ink);border:1px solid #2b3d50}
+.btns{display:flex;flex-wrap:wrap;gap:8px}button{background:#24384d;color:var(--ink);border:1px solid #38536e;border-radius:999px;padding:8px 14px;cursor:pointer;font-size:.9rem}
+button.on{background:var(--acc);color:#231600;border-color:var(--acc);font-weight:700}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.stat{background:#121e2a;border-radius:10px;padding:10px}.stat .v{font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums}.stat .k{font-size:.78rem;color:var(--mut)}
+canvas{width:100%;height:auto;display:block;background:#0b1219;border-radius:10px}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:5px 6px;border-bottom:1px solid #2b3d50;text-align:right;font-variant-numeric:tabular-nums}td:first-child,th:first-child{text-align:left}
+.note{color:var(--mut);font-size:.86rem}.warn{color:var(--bad)}footer{max-width:1080px;margin:auto;padding:0 16px 36px;color:var(--mut);font-size:.82rem}
+.legend span{margin-right:14px;font-size:.85rem}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+</style>
+</head>
+<body>
+<header>
+<h1>🏠 建築熱負荷與空調模擬</h1>
+<p class="sub">圍護結構 UA 值、日射與內部得熱、RC 熱網路逐時模擬與空調容量估算。</p>
+</header>
+<main>
+<section class="card"><h2>情境預設</h2>
+<div class="btns" id="presets">
+<button data-p="apartment" class="on">🏢 一般公寓（台北夏日）</button>
+<button data-p="office">💼 辦公室（大面玻璃）</button>
+<button data-p="poor">🥶 老舊隔熱不良（冬日）</button>
+<button data-p="passive">🌿 高效能建築</button>
+</div>
+<p class="note">預設只是把下方參數換成一組典型值，之後仍可自由調整。</p></section>
+
+<section class="card"><h2>建築圍護結構</h2><div class="grid" id="envGrid"></div>
+<p class="note">U 值越小隔熱越好：一般磚牆約 1.5–2.0、加隔熱牆約 0.3–0.6、單層玻璃約 5.8、雙層 Low-E 約 1.6 W/m²K。換氣量 ACH 為每小時換氣次數（滲風＋通風）。</p></section>
+
+<section class="card"><h2>氣候、得熱與空調</h2><div class="grid" id="climGrid"></div>
+<label style="margin-top:8px">空調模式
+<select id="hvacMode"><option value="auto">自動（暖房＋冷房）</option><option value="cool">只冷房</option><option value="heat">只暖房</option><option value="off">關閉（自由漂移）</option></select></label>
+</section>
+
+<section class="card"><h2>負荷與容量估算</h2>
+<div class="stats" id="stats"></div>
+<div style="overflow-x:auto;margin-top:12px"><table id="breakdown"></table></div>
+<p class="note" id="sizingNote"></p></section>
+
+<section class="card"><h2>24 小時室溫模擬（RC 熱網路）</h2>
+<canvas id="chart" width="960" height="420" aria-label="24 小時室外與室內溫度圖"></canvas>
+<p class="legend"><span><i class="dot" style="background:#ff7a7a"></i>室外溫度</span><span><i class="dot" style="background:#4fc3f7"></i>室內溫度</span><span><i class="dot" style="background:#ffb454"></i>日射（縮放）</span><span><i class="dot" style="background:#7ee2a0"></i>設定溫度帶</span></p>
+<div class="stats" id="dayStats"></div></section>
+
+<section class="card"><h2>模型說明與簡化（誠實標示）</h2>
+<ul class="note">
+<li>單一熱區 lumped RC 模型：C·dT/dt = UA·(T<sub>out</sub>−T) ＋ 日射得熱 ＋ 內部得熱 ＋ 空調功率，以 1 分鐘步長積分。熱容量 C 由樓地板面積 × 單位熱容量近似。</li>
+<li>UA = Σ U·A（牆、窗、屋頂）＋ 換氣熱損 0.33·ACH·體積（W/K，0.33 ≈ ρc<sub>p</sub>/3600）。地板對地熱傳、熱橋、鄰戶傳熱未計。</li>
+<li>室外溫度為正弦日變化（15 時最高）；日射為 6–18 時正弦曲線 × 窗面積 × SHGC × 遮陽係數，未計方位角、季節太陽高度與雲量逐時變化，屬近似。</li>
+<li>內部得熱：每人顯熱 75 W ＋ 設備 ＋ 照明（W/m²）；潛熱（濕氣）負荷未計，台灣夏季實際冷房負荷通常還要再加除濕部分。</li>
+<li>空調以比例控制逼近設定溫度、受容量上限截斷；未計 COP 隨外溫變化、部分負載效率與風管損失。建議容量＝設計負荷 × 1.15 安全係數，僅供教學估算。</li>
+</ul></section>
+</main>
+<footer>免責聲明：本頁為教育用途的簡化模擬，結果為近似估計，不可作為實際建築設計、空調選型或能源簽證依據；正式設計請委由專業技師依當地法規與氣象資料計算。</footer>
+
+<script>
+"use strict";
+/* ---------- core model ---------- */
+const RHO_CP_3600 = 0.33; // W/(m3/h/K) approx rho*cp/3600
+function clamp(v,a,b){return Math.min(b,Math.max(a,v));}
+
+function envelopeUA(p){
+  const wallNet = Math.max(0, p.wallArea - p.windowArea);
+  const wall = p.uWall*wallNet, win = p.uWindow*p.windowArea, roof = p.uRoof*p.roofArea;
+  const volume = p.floorArea*p.ceilingH;
+  const vent = RHO_CP_3600*p.ach*volume;
+  return {wall, window:win, roof, vent, envelope:wall+win+roof, total:wall+win+roof+vent, volume, wallNet};
+}
+function solarGainW(p, irradiance){ // W
+  return p.windowArea * p.shgc * p.shading * Math.max(0,irradiance);
+}
+function internalGainW(p){
+  return p.occupants*75 + p.equipmentW + p.lightingWm2*p.floorArea;
+}
+function outdoorTemp(hour, mean, amp){ // peak at 15:00
+  return mean + amp*Math.sin(2*Math.PI*(hour-9)/24);
+}
+function solarIrradiance(hour, peak){ // W/m2 on window, 06:00-18:00 sine
+  if(hour<=6||hour>=18) return 0;
+  return peak*Math.sin(Math.PI*(hour-6)/12);
+}
+/* Steady-state load at given conditions. Positive heating/cooling = required capacity. */
+function steadyLoad(p, tOut, tIn, irradiance){
+  const ua = envelopeUA(p).total;
+  const conduction = ua*(tOut-tIn);            // + heats room
+  const solar = solarGainW(p, irradiance);
+  const internal = internalGainW(p);
+  const net = conduction + solar + internal;   // + room gains heat
+  return {ua, conduction, solar, internal, net,
+          heatingW: Math.max(0,-net), coolingW: Math.max(0,net)};
+}
+function designLoads(p){
+  const heat = steadyLoad(p, p.designWinterOut, p.heatSetpoint, 0); // no sun credit for heating
+  const cool = steadyLoad(p, p.designSummerOut, p.coolSetpoint, p.solarPeak);
+  const peakW = Math.max(heat.heatingW, cool.coolingW);
+  const recommendedW = peakW*1.15;
+  return {heat, cool, peakW, recommendedW,
+          recommendedKW: recommendedW/1000,
+          tons: recommendedW/3517,            // 1 RT = 3.517 kW
+          btuPerH: recommendedW*3.412,
+          wPerM2: peakW/Math.max(1,p.floorArea)};
+}
+function thermalCapacitance(p){ return p.floorArea*p.massKjM2K*1000; } // J/K
+function timeConstantH(p){ return thermalCapacitance(p)/envelopeUA(p).total/3600; }
+
+/* RC simulation over 24 h (optionally several days to settle), dt = 60 s.
+   HVAC: proportional control toward setpoints, clipped at capacity. */
+function simulateDay(p, opts){
+  opts = opts||{};
+  const mode = opts.mode||p.hvacMode||"auto";
+  const days = opts.days||2, dt = opts.dt||60;
+  const ua = envelopeUA(p).total, C = thermalCapacitance(p);
+  const capW = p.hvacKW*1000;
+  let T = (opts.t0!=null? opts.t0 : (p.heatSetpoint+p.coolSetpoint)/2);
+  const series=[]; let heatKWh=0, coolKWh=0, peakHeatW=0, peakCoolW=0;
+  let tMin=Infinity,tMax=-Infinity, comfortMin=0;
+  const stepsPerDay = Math.round(86400/dt);
+  for(let s=0;s<stepsPerDay*days;s++){
+    const hour = (s*dt/3600)%24;
+    const tOut = (opts.tOutConst!=null)? opts.tOutConst : outdoorTemp(hour,p.outMean,p.outAmp);
+    const irr  = (opts.noSolar)? 0 : solarIrradiance(hour,p.solarPeak);
+    const gains = solarGainW(p,irr)+internalGainW(p);
+    let hvacW=0;
+    if(mode==="auto"||mode==="heat"){
+      if(T<p.heatSetpoint) hvacW = Math.min(capW,(p.heatSetpoint-T)*capW/0.8);
+    }
+    if((mode==="auto"||mode==="cool") && T>p.coolSetpoint){
+      hvacW = -Math.min(capW,(T-p.coolSetpoint)*capW/0.8);
+    }
+    const dT = (ua*(tOut-T)+gains+hvacW)/C*dt;
+    T += dT;
+    if(s>=stepsPerDay*(days-1)){ // record last day only
+      if(hvacW>0){heatKWh+=hvacW*dt/3.6e6; peakHeatW=Math.max(peakHeatW,hvacW);}
+      if(hvacW<0){coolKWh+=-hvacW*dt/3.6e6; peakCoolW=Math.max(peakCoolW,-hvacW);}
+      tMin=Math.min(tMin,T); tMax=Math.max(tMax,T);
+      if(T>=p.heatSetpoint-0.5 && T<=p.coolSetpoint+0.5) comfortMin+=dt/60;
+      if(s%5===0) series.push({hour,tOut,tIn:T,irr,hvacW});
+    }
+  }
+  return {series, heatKWh, coolKWh, peakHeatW, peakCoolW, tMin, tMax,
+          comfortHours: comfortMin/60, finalT:T, ua, timeConstantH: C/ua/3600};
+}
+
+const PRESETS = {
+  apartment:{floorArea:90,ceilingH:3,wallArea:70,windowArea:18,roofArea:0,uWall:1.2,uWindow:3.0,uRoof:0.8,ach:0.7,
+    occupants:3,equipmentW:600,lightingWm2:5,shgc:0.55,shading:0.7,solarPeak:550,outMean:30,outAmp:4,
+    heatSetpoint:20,coolSetpoint:26,designWinterOut:8,designSummerOut:35,massKjM2K:180,hvacKW:8,hvacMode:"auto"},
+  office:{floorArea:400,ceilingH:3.2,wallArea:260,windowArea:150,roofArea:400,uWall:0.8,uWindow:2.2,uRoof:0.5,ach:1.2,
+    occupants:40,equipmentW:6000,lightingWm2:9,shgc:0.45,shading:0.8,solarPeak:650,outMean:30,outAmp:4,
+    heatSetpoint:20,coolSetpoint:25,designWinterOut:8,designSummerOut:35,massKjM2K:220,hvacKW:70,hvacMode:"auto"},
+  poor:{floorArea:60,ceilingH:2.8,wallArea:80,windowArea:12,roofArea:60,uWall:2.2,uWindow:5.8,uRoof:2.0,ach:1.5,
+    occupants:2,equipmentW:300,lightingWm2:5,shgc:0.8,shading:1,solarPeak:300,outMean:9,outAmp:4,
+    heatSetpoint:20,coolSetpoint:26,designWinterOut:2,designSummerOut:33,massKjM2K:120,hvacKW:3.5,hvacMode:"auto"},
+  passive:{floorArea:120,ceilingH:3,wallArea:110,windowArea:25,roofArea:120,uWall:0.25,uWindow:1.2,uRoof:0.2,ach:0.35,
+    occupants:4,equipmentW:500,lightingWm2:4,shgc:0.5,shading:0.5,solarPeak:550,outMean:29,outAmp:5,
+    heatSetpoint:20,coolSetpoint:26,designWinterOut:5,designSummerOut:35,massKjM2K:300,hvacKW:7,hvacMode:"auto"}
+};
+
+/* ---------- UI ---------- */
+const FIELDS=[
+ // [key,label,min,max,step,unit,group]
+ ["floorArea","樓地板面積",20,1000,5,"m²","env"],["ceilingH","樓高",2.4,5,0.1,"m","env"],
+ ["wallArea","外牆總面積（含窗）",10,800,5,"m²","env"],["windowArea","窗面積",0,400,1,"m²","env"],
+ ["roofArea","屋頂面積",0,1000,5,"m²","env"],
+ ["uWall","牆 U 值",0.1,3,0.05,"W/m²K","env"],["uWindow","窗 U 值",0.8,6,0.1,"W/m²K","env"],
+ ["uRoof","屋頂 U 值",0.1,3,0.05,"W/m²K","env"],["ach","換氣量 ACH",0.1,3,0.05,"次/h","env"],
+ ["massKjM2K","熱容量（每 m²）",40,500,10,"kJ/m²K","env"],
+ ["outMean","室外日均溫",-5,38,0.5,"°C","clim"],["outAmp","日溫差振幅 ±",0,10,0.5,"°C","clim"],
+ ["solarPeak","窗面日射峰值",0,1000,25,"W/m²","clim"],["shgc","玻璃 SHGC",0.1,0.9,0.05,"","clim"],
+ ["shading","遮陽係數（1=無遮）",0.1,1,0.05,"","clim"],
+ ["occupants","人數",0,100,1,"人","clim"],["equipmentW","設備發熱",0,20000,100,"W","clim"],
+ ["lightingWm2","照明密度",0,20,0.5,"W/m²","clim"],
+ ["heatSetpoint","暖房設定",15,24,0.5,"°C","clim"],["coolSetpoint","冷房設定",22,30,0.5,"°C","clim"],
+ ["designWinterOut","冬季設計外溫",-10,20,1,"°C","clim"],["designSummerOut","夏季設計外溫",28,42,1,"°C","clim"],
+ ["hvacKW","空調容量",0,120,0.5,"kW","clim"]
+];
+let state = Object.assign({}, PRESETS.apartment);
+const inputs={};
+function buildFields(){
+  for(const [key,label,min,max,step,unit,grp] of FIELDS){
+    const wrap=document.createElement("div");
+    wrap.innerHTML=`<label>${label} <b id="v-${key}"></b></label>
+      <input type="range" id="in-${key}" min="${min}" max="${max}" step="${step}">`;
+    document.getElementById(grp==="env"?"envGrid":"climGrid").appendChild(wrap);
+    const el=wrap.querySelector("input"); inputs[key]={el,unit,step};
+    el.addEventListener("input",()=>{state[key]=parseFloat(el.value);clearPreset();render();});
+  }
+}
+function clearPreset(){document.querySelectorAll("#presets button").forEach(b=>b.classList.remove("on"));}
+function syncInputs(){
+  for(const k in inputs){inputs[k].el.value=state[k];
+    document.getElementById("v-"+k).textContent=(+state[k]).toLocaleString()+" "+inputs[k].unit;}
+  document.getElementById("hvacMode").value=state.hvacMode||"auto";
+}
+function fmt(x,d){return x.toLocaleString(undefined,{maximumFractionDigits:d==null?1:d,minimumFractionDigits:d==null?1:d});}
+function render(){
+  syncInputs();
+  const ua=envelopeUA(state), dl=designLoads(state), sim=simulateDay(state);
+  const internal=internalGainW(state);
+  document.getElementById("stats").innerHTML=[
+    ["總 UA 值",fmt(ua.total,0)+" W/K"],["時間常數 τ",fmt(sim.timeConstantH,1)+" h"],
+    ["內部得熱",fmt(internal/1000,2)+" kW"],
+    ["冬季暖房設計負荷",fmt(dl.heat.heatingW/1000,2)+" kW"],
+    ["夏季冷房設計負荷",fmt(dl.cool.coolingW/1000,2)+" kW"],
+    ["單位面積尖峰負荷",fmt(dl.wPerM2,0)+" W/m²"],
+    ["建議容量（含 15% 餘裕）",fmt(dl.recommendedKW,2)+" kW"],
+    ["≈ 冷凍噸 / BTU/h",fmt(dl.tons,2)+" RT · "+fmt(dl.btuPerH,0)]
+  ].map(([k,v])=>`<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
+  const rows=[
+    ["牆體傳導 U·A",ua.wall],["窗傳導 U·A",ua.window],["屋頂傳導 U·A",ua.roof],
+    ["換氣／滲風 0.33·ACH·V",ua.vent],["合計 UA",ua.total]];
+  document.getElementById("breakdown").innerHTML=
+    "<tr><th>UA 組成</th><th>W/K</th><th>佔比</th></tr>"+
+    rows.map(([k,v])=>`<tr><td>${k}</td><td>${fmt(v,1)}</td><td>${fmt(v/ua.total*100,0)}%</td></tr>`).join("")+
+    `<tr><td>夏季設計：傳導＋換氣得熱</td><td colspan="2">${fmt(dl.cool.conduction/1000,2)} kW</td></tr>
+     <tr><td>夏季設計：日射得熱（窗×SHGC×遮陽×${state.solarPeak} W/m²）</td><td colspan="2">${fmt(dl.cool.solar/1000,2)} kW</td></tr>
+     <tr><td>夏季設計：內部得熱</td><td colspan="2">${fmt(dl.cool.internal/1000,2)} kW</td></tr>`;
+  const capOK = state.hvacKW*1000>=dl.peakW;
+  document.getElementById("sizingNote").innerHTML =
+    `目前設定空調容量 ${state.hvacKW} kW，${capOK?'<span style="color:var(--ok)">≥ 設計尖峰負荷 '+fmt(dl.peakW/1000,2)+' kW</span>':'<span class="warn">小於設計尖峰負荷 '+fmt(dl.peakW/1000,2)+' kW，極端天氣下室溫將偏離設定值</span>'}。`;
+  document.getElementById("dayStats").innerHTML=[
+    ["室內溫度範圍",fmt(sim.tMin,1)+"–"+fmt(sim.tMax,1)+" °C"],
+    ["舒適時數（設定帶 ±0.5°C）",fmt(sim.comfortHours,1)+" / 24 h"],
+    ["當日暖房耗熱",fmt(sim.heatKWh,1)+" kWh"],["當日冷房耗冷",fmt(sim.coolKWh,1)+" kWh"],
+    ["尖峰暖房功率",fmt(sim.peakHeatW/1000,2)+" kW"],["尖峰冷房功率",fmt(sim.peakCoolW/1000,2)+" kW"]
+  ].map(([k,v])=>`<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
+  drawChart(sim);
+}
+function drawChart(sim){
+  const cv=document.getElementById("chart"); if(!cv) return;
+  let ctx=null; try{ctx=cv.getContext&&cv.getContext("2d");}catch(e){ctx=null;}
+  if(!ctx) return;
+  const W=cv.width,H=cv.height,pad={l:48,r:14,t:16,b:34};
+  ctx.clearRect(0,0,W,H);
+  let lo=Infinity,hi=-Infinity;
+  for(const s of sim.series){lo=Math.min(lo,s.tOut,s.tIn);hi=Math.max(hi,s.tOut,s.tIn);}
+  lo=Math.floor(Math.min(lo,state.heatSetpoint)-2); hi=Math.ceil(Math.max(hi,state.coolSetpoint)+2);
+  const X=h=>pad.l+(W-pad.l-pad.r)*h/24, Y=t=>pad.t+(H-pad.t-pad.b)*(hi-t)/(hi-lo);
+  ctx.fillStyle="rgba(126,226,160,.13)";
+  ctx.fillRect(pad.l,Y(state.coolSetpoint),W-pad.l-pad.r,Y(state.heatSetpoint)-Y(state.coolSetpoint));
+  ctx.strokeStyle="#2b3d50";ctx.fillStyle="#9db4c6";ctx.font="13px system-ui";ctx.lineWidth=1;
+  for(let t=lo;t<=hi;t+=5){ctx.beginPath();ctx.moveTo(pad.l,Y(t));ctx.lineTo(W-pad.r,Y(t));ctx.stroke();
+    ctx.fillText(t+"°",8,Y(t)+4);}
+  for(let h=0;h<=24;h+=4) ctx.fillText(h+"時",X(h)-10,H-10);
+  function line(key,color,width,scale){
+    ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();
+    sim.series.forEach((s,i)=>{const x=X(s.hour),y=scale?Y(lo+(hi-lo)*s[key]/1000):Y(s[key]);
+      i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+    ctx.stroke();
+  }
+  line("irr","rgba(255,180,84,.55)",2,true);
+  line("tOut","#ff7a7a",2.5,false);
+  line("tIn","#4fc3f7",3,false);
+}
+document.querySelectorAll("#presets button").forEach(b=>{
+  b.addEventListener("click",()=>{
+    state=Object.assign({},PRESETS[b.dataset.p]);
+    clearPreset(); b.classList.add("on"); render();
+  });
+});
+document.getElementById("hvacMode").addEventListener("change",e=>{state.hvacMode=e.target.value;render();});
+buildFields(); render();
+
+window.__app={envelopeUA,solarGainW,internalGainW,outdoorTemp,solarIrradiance,steadyLoad,
+  designLoads,thermalCapacitance,timeConstantH,simulateDay,PRESETS,
+  getState:()=>Object.assign({},state),
+  setState:p=>{Object.assign(state,p);render();}};
+</script>
+</body>
+</html>
